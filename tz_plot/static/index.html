@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TZ Plot - Lightweight Debugger</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.4.3/echarts.min.js"></script>
+    <!-- FontAwesome for Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        /* Flexible Chart Container */
+        .chart-wrapper {
+            /* Default size, but resizable */
+            width: 48%; 
+            height: 320px;
+            min-width: 300px;
+            min-height: 200px;
+            resize: both;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .chart-content {
+            flex: 1;
+            width: 100%;
+            height: 100%;
+            min-height: 0; /* Critical for flex child height */
+        }
+
+        .log-line {
+            font-family: monospace;
+            border-bottom: 1px solid #eee;
+            padding: 2px 0;
+        }
+        .log-INFO { color: #2563eb; }
+        .log-WARNING { color: #d97706; }
+        .log-ERROR { color: #dc2626; }
+        .log-DEBUG { color: #4b5563; }
+        
+        /* Drag & Drop Visual Cue */
+        .draggable-header:hover {
+            cursor: grab;
+        }
+        .draggable-header:active {
+            cursor: grabbing;
+        }
+        
+        .cursor-move:hover {
+            color: #3b82f6; /* Blue hover for grip */
+        }
+
+        /* Series Tag */
+        .series-tag {
+            transition: all 0.2s;
+        }
+        .series-tag:hover {
+            background-color: #e5e7eb;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 h-screen flex flex-col overflow-hidden">
+    <!-- Header -->
+    <header class="bg-white shadow-sm p-3 flex justify-between items-center z-10 shrink-0 border-b border-gray-200">
+        <div class="flex items-center gap-4">
+            <h1 class="text-xl font-bold text-gray-800 tracking-tight">TZ Plot</h1>
+            <span id="connection-status" class="px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800 border border-red-200">Disconnected</span>
+        </div>
+        
+        <!-- Center Control Panel -->
+        <div class="flex items-center bg-gray-100 rounded-lg p-1 gap-1">
+            <button id="btn-mode-live" onclick="switchMode('live')" class="px-3 py-1 rounded-md text-sm font-medium transition bg-white text-blue-600 shadow-sm">
+                <i class="fa-solid fa-bolt mr-1"></i> Live
+            </button>
+            <button id="btn-mode-replay" onclick="switchMode('replay')" class="px-3 py-1 rounded-md text-sm font-medium transition text-gray-600 hover:bg-gray-200">
+                <i class="fa-solid fa-clock-rotate-left mr-1"></i> Replay
+            </button>
+        </div>
+
+        <!-- Right Controls -->
+        <div class="flex items-center gap-3">
+            <!-- Record Toggle -->
+            <label class="flex items-center gap-2 cursor-pointer select-none bg-red-50 px-3 py-1 rounded-full border border-red-100 hover:bg-red-100 transition">
+                <input type="checkbox" id="record-toggle" class="w-4 h-4 text-red-600 rounded border-gray-300 focus:ring-red-500">
+                <span class="text-xs font-bold text-red-700 uppercase tracking-wide">REC</span>
+            </label>
+            
+            <button onclick="clearAll()" class="p-2 text-gray-500 hover:text-red-600 transition" title="Clear All Data">
+                <i class="fa-solid fa-trash"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Replay Toolbar (Visible only in Replay Mode) -->
+    <div id="replay-toolbar" class="hidden bg-slate-800 text-white p-2 flex items-center gap-4 shadow-inner shrink-0 transition-all">
+        <div class="flex items-center gap-2">
+            <i class="fa-solid fa-file-lines text-slate-400"></i>
+            <select id="log-file-list" class="bg-slate-700 border-none text-sm rounded px-2 py-1 focus:ring-1 focus:ring-blue-500 w-48 text-white">
+                <option value="">Select log file...</option>
+            </select>
+        </div>
+
+        <div class="h-6 w-px bg-slate-600 mx-2"></div>
+
+        <!-- Playback Controls -->
+        <div class="flex items-center gap-2">
+            <button onclick="loadAndPlay()" class="px-3 py-1 bg-blue-600 hover:bg-blue-500 rounded text-xs font-bold uppercase tracking-wide transition flex items-center gap-1">
+                <i class="fa-solid fa-play"></i> Play
+            </button>
+            
+            <!-- Speed Selector -->
+            <div class="flex items-center bg-slate-700 rounded px-2 py-1 gap-1">
+                <i class="fa-solid fa-gauge-high text-xs text-slate-400"></i>
+                <select id="replay-speed" class="bg-transparent border-none text-xs text-white focus:ring-0 p-0 cursor-pointer" onchange="changeSpeed()">
+                    <option value="0.5">0.5x</option>
+                    <option value="1" selected>1.0x</option>
+                    <option value="2">2.0x</option>
+                    <option value="5">5.0x</option>
+                    <option value="10">10x</option>
+                    <option value="MAX">MAX</option>
+                </select>
+            </div>
+
+            <button onclick="loadAndStatic()" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 rounded text-xs font-bold uppercase tracking-wide transition flex items-center gap-1">
+                <i class="fa-solid fa-chart-line"></i> Static
+            </button>
+        </div>
+
+        <div class="flex-1 mx-4 flex flex-col justify-center">
+             <div class="flex justify-between text-[10px] text-slate-400 mb-1">
+                <span>Progress</span>
+                <span id="replay-status-text">Ready</span>
+            </div>
+            <div class="w-full h-1.5 bg-slate-600 rounded-full overflow-hidden relative cursor-pointer" onclick="seekReplay(event)">
+                <div id="replay-progress" class="h-full bg-blue-400 w-0 transition-all duration-100"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <main class="flex-1 flex overflow-hidden">
+        <!-- Left Panel: Status & Charts -->
+        <div class="flex-1 flex flex-col p-4 gap-4 overflow-y-auto bg-gray-50" id="main-panel">
+            
+            <!-- Status Grid -->
+            <div id="status-grid" class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 shrink-0">
+                <!-- Status cards will be injected here -->
+            </div>
+
+            <!-- Charts Container (Flex for resizing) -->
+            <div id="charts-container" class="flex flex-wrap gap-4 pb-4 content-start items-start w-full">
+                <!-- Charts will be injected here -->
+            </div>
+            
+             <div id="empty-state" class="hidden flex flex-col items-center justify-center py-20 text-gray-400 w-full">
+                <i class="fa-solid fa-chart-area text-4xl mb-2"></i>
+                <p>No data to display</p>
+            </div>
+        </div>
+
+        <!-- Right Panel: Logs -->
+        <div class="w-80 bg-white border-l border-gray-200 flex flex-col shadow-lg shrink-0 z-10">
+            <div class="p-2 border-b border-gray-200 flex justify-between items-center bg-gray-50">
+                <h2 class="font-bold text-xs text-gray-500 uppercase tracking-wider flex items-center gap-2">
+                    <i class="fa-solid fa-list-ul"></i> Logs
+                </h2>
+                <select id="log-filter" class="text-[10px] border-gray-300 rounded p-1 bg-white">
+                    <option value="ALL">ALL LEVELS</option>
+                    <option value="INFO">INFO</option>
+                    <option value="WARNING">WARNING</option>
+                    <option value="ERROR">ERROR</option>
+                </select>
+            </div>
+            <div id="log-container" class="flex-1 overflow-y-auto p-2 font-mono text-[10px] space-y-1 bg-white">
+                <!-- Logs will be injected here -->
+            </div>
+        </div>
+    </main>
+
+    <script src="/static/script.js"></script>
+</body>
+</html>
